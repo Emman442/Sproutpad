@@ -1,0 +1,695 @@
+package launchpad
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"tc/avl"
+	"tc/chain"
+	"tc/chain/banker"
+	"tc/chain/runtime/unsafe"
+	"tc/curve"
+	"tc/grc20"
+	"tc/grc20reg"
+	"tc/types"
+)
+
+const realmAddr = types.Address("g1launchpad")
+
+func user(a string) *types.Fake { return &types.Fake{Addr: types.Address(a), User: true} }
+
+// cur builds the realm frame a crossing call would see, called by prev.
+func cur(prev *types.Fake) *types.Fake {
+	return &types.Fake{Addr: realmAddr, Prev: prev, Path: "gno.land/r/emman442/launchpad"}
+}
+
+func reset() {
+	byID = avl.NewTree()
+	bySymbol = avl.NewTree()
+	graduated = avl.NewTree()
+	idSeq, gradSeq = 0, 0
+	nextTokenID = 0
+	protocolFees = 0
+	treasury = "g1treasury"
+	banker.Ledger = map[types.Address]map[string]int64{}
+	grc20reg.Tokens = map[string]*grc20.Token{}
+	unsafe.Sent = nil
+	clock = 1_000_000
+}
+
+func mustPanic(t *testing.T, contains string, f func()) {
+	t.Helper()
+	defer func() {
+		t.Helper()
+		r := recover()
+		if r == nil {
+			t.Fatalf("expected a panic containing %q", contains)
+		}
+		msg := ""
+		switch v := r.(type) {
+		case error:
+			msg = v.Error()
+		case string:
+			msg = v
+		}
+		if !strings.Contains(msg, contains) {
+			t.Fatalf("panic %q does not contain %q", msg, contains)
+		}
+	}()
+	f()
+}
+
+func ugnotOf(a string) int64 { return banker.Balance(types.Address(a), "ugnot") }
+func realmBal() int64        { return banker.Balance(realmAddr, "ugnot") }
+
+// attach moves n ugnot from the user to the realm and exposes it as the
+// transaction's attached coins, like a call with coins does.
+func attach(from string, n int64) {
+	if banker.Balance(types.Address(from), "ugnot") < n {
+		panic("test setup: user cannot afford " + fmt.Sprint(n))
+	}
+	banker.Credit(types.Address(from), "ugnot", -n)
+	banker.Credit(realmAddr, "ugnot", n)
+	unsafe.Sent = chain.Coins{{Denom: "ugnot", Amount: n}}
+}
+
+func fund(a string, n int64) { banker.Credit(types.Address(a), "ugnot", n) }
+
+func create(t *testing.T, by, symbol string, paid int64) string {
+	t.Helper()
+	attach(by, paid)
+	return CreateToken(cur(user(by)), "Token "+symbol, symbol, "a test token")
+}
+
+func buy(by, symbol string, gross int64, minOut int64) int64 {
+	attach(by, gross)
+	return Buy(cur(user(by)), symbol, minOut)
+}
+
+func sell(by, symbol string, tokens, minOut int64) int64 {
+	return Sell(cur(user(by)), symbol, tokens, minOut)
+}
+
+func tokBal(symbol, who string) int64 { return BalanceOf(symbol, types.Address(who)) }
+
+// checkSolvency verifies the realm's coin balance is exactly what it owes, and
+// that for every token the realm's token balance is exactly what its curve or
+// pool still holds and the whole supply is accounted for.
+func checkSolvency(t *testing.T, users ...string) {
+	t.Helper()
+	if got, want := realmBal(), Liabilities(); got != want {
+		t.Fatalf("solvency: realm holds %d ugnot but owes %d", got, want)
+	}
+	byID.Iterate("", "", func(_ string, v any) bool {
+		rec := v.(*tokenRec)
+		held := tokBal(rec.symbol, string(realmAddr))
+		var want uint64
+		if rec.phase == phaseAMM {
+			want = rec.pool.Token()
+		} else {
+			want = rec.curve.Remaining() + rec.curve.Params().ReservedTokens
+		}
+		if uint64(held) != want {
+			t.Fatalf("%s: realm holds %d tokens, expected %d", rec.symbol, held, want)
+		}
+		sum := held
+		for _, u := range users {
+			sum += tokBal(rec.symbol, u)
+		}
+		if sum != TotalSupply(rec.symbol) {
+			t.Fatalf("%s: balances sum to %d, supply is %d", rec.symbol, sum, TotalSupply(rec.symbol))
+		}
+		if TotalSupply(rec.symbol) != int64(params.TotalSupply()) {
+			t.Fatalf("%s: supply changed", rec.symbol)
+		}
+		return false
+	})
+}
+
+func TestCreateToken(t *testing.T) {
+	reset()
+	fund("g1alice", 10_000_000)
+	key := create(t, "g1alice", "ALPHA", 1_000_000)
+	if key != "gno.land/r/emman442/launchpad.ALPHA" {
+		t.Fatalf("key %q", key)
+	}
+	if grc20reg.Tokens[key] == nil {
+		t.Fatalf("token not registered")
+	}
+	if TokenCount() != 1 || protocolFees != 1_000_000 {
+		t.Fatalf("count %d fees %d", TokenCount(), protocolFees)
+	}
+	if TotalSupply("ALPHA") != 1_000_000_000_000_000 {
+		t.Fatalf("supply %d", TotalSupply("ALPHA"))
+	}
+	if tokBal("ALPHA", string(realmAddr)) != 1_000_000_000_000_000 {
+		t.Fatalf("realm should hold the whole supply")
+	}
+	if Phase("ALPHA") != "CURVE" || ProgressBps("ALPHA") != 0 {
+		t.Fatalf("phase %s", Phase("ALPHA"))
+	}
+	checkSolvency(t, "g1alice")
+}
+
+func TestCreateValidation(t *testing.T) {
+	reset()
+	fund("g1alice", 100_000_000)
+	c := func() *types.Fake { return cur(user("g1alice")) }
+	try := func(msg string, paid int64, name, symbol, desc string) {
+		t.Helper()
+		attach("g1alice", paid)
+		mustPanic(t, msg, func() { CreateToken(c(), name, symbol, desc) })
+		// Panics in this harness do not roll back, give the money back.
+		banker.Credit(realmAddr, "ugnot", -paid)
+		banker.Credit("g1alice", "ugnot", paid)
+	}
+	try("attach at least 1 GNOT", 999_999, "Ok", "OKAY", "")
+	try("2 to 10", 1_000_000, "Ok", "A", "")
+	try("2 to 10", 1_000_000, "Ok", "ABCDEFGHIJK", "")
+	try("capital letters", 1_000_000, "Ok", "abc", "")
+	try("capital letters", 1_000_000, "Ok", "AB-C", "")
+	try("capital letters", 1_000_000, "Ok", "AB C", "")
+	try("reserved", 1_000_000, "Ok", "GNOT", "")
+	try("reserved", 1_000_000, "Ok", "USDC", "")
+	try("1 to 32", 1_000_000, "", "OKAY", "")
+	try("1 to 32", 1_000_000, strings.Repeat("a", 33), "OKAY", "")
+	try("start or end with a space", 1_000_000, " Ok", "OKAY", "")
+	try("start or end with a space", 1_000_000, "Ok ", "OKAY", "")
+	try("letters, digits", 1_000_000, "Ok[1]", "OKAY", "")
+	try("letters, digits", 1_000_000, "Ok\nname", "OKAY", "")
+	try("280", 1_000_000, "Ok", "OKAY", strings.Repeat("x", 281))
+	try("printable ASCII", 1_000_000, "Ok", "OKAY", "<script>")
+	try("printable ASCII", 1_000_000, "Ok", "OKAY", "line\nbreak")
+	try("printable ASCII", 1_000_000, "Ok", "OKAY", "café")
+
+	if TokenCount() != 0 {
+		t.Fatalf("a rejected launch must not create a token")
+	}
+
+	// Coins: two coins, the wrong denom, a realm caller, no coins.
+	unsafe.Sent = chain.Coins{{Denom: "ugnot", Amount: 1_000_000}, {Denom: "uatom", Amount: 1}}
+	mustPanic(t, "exactly one coin", func() { CreateToken(c(), "Ok", "OKAY", "") })
+	unsafe.Sent = chain.Coins{{Denom: "uatom", Amount: 5_000_000}}
+	mustPanic(t, "only ugnot", func() { CreateToken(c(), "Ok", "OKAY", "") })
+	unsafe.Sent = nil
+	mustPanic(t, "exactly one coin", func() { CreateToken(c(), "Ok", "OKAY", "") })
+	unsafe.Sent = chain.Coins{{Denom: "ugnot", Amount: 1_000_000}}
+	other := &types.Fake{Addr: "g1other", Path: "gno.land/r/emman442/other"} // a realm, not a user
+	mustPanic(t, "direct user call", func() {
+		CreateToken(&types.Fake{Addr: realmAddr, Prev: other, Path: "gno.land/r/emman442/launchpad"}, "Ok", "OKAY", "")
+	})
+
+	// Duplicate symbol.
+	create(t, "g1alice", "TAKEN", 1_000_000)
+	attach("g1alice", 1_000_000)
+	mustPanic(t, "already taken", func() { CreateToken(c(), "Other", "TAKEN", "") })
+}
+
+func TestCreatorFirstBuy(t *testing.T) {
+	reset()
+	fund("g1alice", 10_000_000)
+	// 1 GNOT creation fee plus 0.1 GNOT first buy.
+	create(t, "g1alice", "FIRST", 1_100_000)
+	if protocolFees != 1_000_000 {
+		t.Fatalf("protocol fees %d", protocolFees)
+	}
+	rec := mustToken("FIRST")
+	if rec.creatorFees != 1_000 { // 1% of 100,000
+		t.Fatalf("creator fees %d", rec.creatorFees)
+	}
+	if tokBal("FIRST", "g1alice") == 0 || rec.trades != 1 {
+		t.Fatalf("first buy did not happen")
+	}
+	if rec.curve.RealQuote() != 99_000 {
+		t.Fatalf("curve took %d", rec.curve.RealQuote())
+	}
+	checkSolvency(t, "g1alice")
+
+	// A first buy over the early limit is refused, the limit is about 0.157 GNOT.
+	attach("g1alice", 1_300_000)
+	mustPanic(t, "early buy limit", func() { CreateToken(cur(user("g1alice")), "Big", "BIGFIRST", "") })
+}
+
+func TestBuyMatchesCurveMath(t *testing.T) {
+	reset()
+	fund("g1alice", 10_000_000)
+	fund("g1bob", 10_000_000)
+	create(t, "g1alice", "MATH", 1_000_000)
+
+	ref, _ := curve.NewCurve(curve.DefaultParams())
+	wantTokens, _ := ref.Buy(148_500) // 150,000 gross minus a 1,500 fee
+
+	if q := QuoteBuy("MATH", 150_000); q != int64(wantTokens) {
+		t.Fatalf("QuoteBuy %d want %d", q, wantTokens)
+	}
+	got := buy("g1bob", "MATH", 150_000, int64(wantTokens))
+	if got != int64(wantTokens) || tokBal("MATH", "g1bob") != got {
+		t.Fatalf("bought %d want %d", got, wantTokens)
+	}
+	rec := mustToken("MATH")
+	if rec.creatorFees != 1_500 || rec.curve.RealQuote() != 148_500 {
+		t.Fatalf("fees %d reserve %d", rec.creatorFees, rec.curve.RealQuote())
+	}
+	if ugnotOf("g1bob") != 10_000_000-150_000 {
+		t.Fatalf("bob paid %d", 10_000_000-ugnotOf("g1bob"))
+	}
+	checkSolvency(t, "g1alice", "g1bob")
+}
+
+func TestBuyRejections(t *testing.T) {
+	reset()
+	fund("g1alice", 100_000_000)
+	fund("g1bob", 100_000_000)
+	create(t, "g1alice", "REJ", 1_000_000)
+
+	// Slippage: panics before anything changes.
+	want := QuoteBuy("REJ", 150_000)
+	attach("g1bob", 150_000)
+	mustPanic(t, "slippage", func() { Buy(cur(user("g1bob")), "REJ", want+1) })
+	if mustToken("REJ").trades != 0 || tokBal("REJ", "g1bob") != 0 {
+		t.Fatalf("a failed buy must not change state")
+	}
+	banker.Credit(realmAddr, "ugnot", -150_000)
+	banker.Credit("g1bob", "ugnot", 150_000)
+
+	attach("g1bob", 9_999)
+	mustPanic(t, "at least 0.01 GNOT", func() { Buy(cur(user("g1bob")), "REJ", 0) })
+	banker.Credit(realmAddr, "ugnot", -9_999)
+	banker.Credit("g1bob", "ugnot", 9_999)
+
+	attach("g1bob", 150_000)
+	mustPanic(t, "unknown token", func() { Buy(cur(user("g1bob")), "NOPE", 0) })
+	mustPanic(t, "must not be negative", func() { Buy(cur(user("g1bob")), "REJ", -1) })
+	other := &types.Fake{Addr: "g1other", Path: "gno.land/r/emman442/other"}
+	mustPanic(t, "direct user call", func() {
+		Buy(&types.Fake{Addr: realmAddr, Prev: other, Path: "gno.land/r/emman442/launchpad"}, "REJ", 0)
+	})
+}
+
+func TestEarlyLimitAndWindow(t *testing.T) {
+	reset()
+	fund("g1alice", 10_000_000)
+	create(t, "g1alice", "EARLY", 1_000_000)
+	for i := 0; i < 30; i++ {
+		fund(fmt.Sprintf("g1u%d", i), 100_000_000)
+	}
+
+	buy("g1u0", "EARLY", 150_000, 0) // trade 1, under the 2% limit
+	// The same address cannot go over 2% in total during the window.
+	attach("g1u0", 20_000)
+	mustPanic(t, "early buy limit", func() { Buy(cur(user("g1u0")), "EARLY", 0) })
+	banker.Credit(realmAddr, "ugnot", -20_000)
+	banker.Credit("g1u0", "ugnot", 20_000)
+	// Another address is fine.
+	buy("g1u1", "EARLY", 150_000, 0)
+
+	// A single large buy in the window is refused.
+	attach("g1u2", 5_000_000)
+	mustPanic(t, "early buy limit", func() { Buy(cur(user("g1u2")), "EARLY", 0) })
+	banker.Credit(realmAddr, "ugnot", -5_000_000)
+	banker.Credit("g1u2", "ugnot", 5_000_000)
+
+	// 18 more trades end the window, then there is no limit.
+	for i := 2; i < 20; i++ {
+		buy(fmt.Sprintf("g1u%d", i), "EARLY", 100_000, 0)
+	}
+	rec := mustToken("EARLY")
+	if rec.trades != 20 || rec.early != nil {
+		t.Fatalf("window should be over: trades %d", rec.trades)
+	}
+	buy("g1u0", "EARLY", 5_000_000, 0)
+	all := []string{"g1alice"}
+	for i := 0; i < 30; i++ {
+		all = append(all, fmt.Sprintf("g1u%d", i))
+	}
+	checkSolvency(t, all...)
+}
+
+func TestSellRoundTrip(t *testing.T) {
+	reset()
+	fund("g1alice", 10_000_000)
+	fund("g1bob", 10_000_000)
+	create(t, "g1alice", "ROUND", 1_000_000)
+
+	got := buy("g1bob", "ROUND", 150_000, 0)
+	quote := QuoteSell("ROUND", got)
+	if quote <= 0 || quote >= 150_000 {
+		t.Fatalf("sell quote %d", quote)
+	}
+	paid := sell("g1bob", "ROUND", got, quote)
+	if paid != quote {
+		t.Fatalf("paid %d quoted %d", paid, quote)
+	}
+	if ugnotOf("g1bob") >= 10_000_000 {
+		t.Fatalf("a round trip must cost the trader fees")
+	}
+	if tokBal("ROUND", "g1bob") != 0 {
+		t.Fatalf("tokens should be gone")
+	}
+	rec := mustToken("ROUND")
+	if rec.curve.Sold() != 0 {
+		t.Fatalf("curve should be back to zero sold")
+	}
+	// The curve keeps what rounding took, never less than it owes. Creator
+	// fees are 1% each way.
+	if rec.creatorFees < 1_500+1 {
+		t.Fatalf("creator fees %d", rec.creatorFees)
+	}
+	checkSolvency(t, "g1alice", "g1bob")
+}
+
+func TestSellRejections(t *testing.T) {
+	reset()
+	fund("g1alice", 10_000_000)
+	fund("g1bob", 10_000_000)
+	create(t, "g1alice", "SELL", 1_000_000)
+	got := buy("g1bob", "SELL", 150_000, 0)
+
+	mustPanic(t, "must be positive", func() { sell("g1bob", "SELL", 0, 0) })
+	mustPanic(t, "must be positive", func() { sell("g1bob", "SELL", -5, 0) })
+	mustPanic(t, "must not be negative", func() { sell("g1bob", "SELL", 1, -1) })
+	mustPanic(t, "unknown token", func() { sell("g1bob", "NOPE", 1, 0) })
+	// More than has been sold on the curve.
+	mustPanic(t, "cannot sell more", func() { sell("g1bob", "SELL", got+1, 0) })
+	// Slippage is checked before anything moves.
+	q := QuoteSell("SELL", got)
+	mustPanic(t, "slippage", func() { sell("g1bob", "SELL", got, q+1) })
+	if tokBal("SELL", "g1bob") != got {
+		t.Fatalf("a failed sell must not move tokens")
+	}
+	// Selling tokens you do not hold is refused by the ledger. (The harness
+	// does not roll back, so this test is last for this token.)
+	mustPanic(t, "insufficient balance", func() { sell("g1alice", "SELL", got, 0) })
+}
+
+// fillCurve takes a fresh token to the edge of graduation using many buyers,
+// and returns the buyers' addresses.
+func fillToEdge(t *testing.T, symbol string) []string {
+	t.Helper()
+	var us []string
+	for i := 0; i < 20; i++ {
+		a := fmt.Sprintf("g1w%d", i)
+		fund(a, 1_000_000_000)
+		us = append(us, a)
+		buy(a, symbol, 150_000, 0)
+	}
+	return us
+}
+
+func TestGraduation(t *testing.T) {
+	reset()
+	fund("g1alice", 10_000_000)
+	fund("g1whale", 200_000_000)
+	create(t, "g1alice", "GRAD", 1_000_000)
+	users := append(fillToEdge(t, "GRAD"), "g1alice", "g1whale")
+
+	rec := mustToken("GRAD")
+	if rec.phase != phaseCurve {
+		t.Fatalf("should still be on the curve")
+	}
+	startBal := ugnotOf("g1whale")
+	got := buy("g1whale", "GRAD", 100_000_000, 0) // far more than the curve needs
+
+	if rec.phase != phaseAMM || Phase("GRAD") != "GRADUATED" || ProgressBps("GRAD") != 10_000 {
+		t.Fatalf("should have graduated")
+	}
+	if !rec.curve.Complete() || rec.curve.Sold() != params.CurveTokens {
+		t.Fatalf("curve should be sold out")
+	}
+	// The whale got exactly what was left, paid for it plus the fee, and was
+	// refunded the rest.
+	spent := startBal - ugnotOf("g1whale")
+	if spent <= 0 || spent >= 100_000_000 {
+		t.Fatalf("whale spent %d", spent)
+	}
+	if got <= 0 || tokBal("GRAD", "g1whale") != got {
+		t.Fatalf("whale tokens %d", got)
+	}
+	// The pool is exactly the raise and the reserved tokens.
+	if rec.pool.Quote() != params.TargetRaise() || rec.pool.Token() != params.ReservedTokens {
+		t.Fatalf("pool %d / %d", rec.pool.Quote(), rec.pool.Token())
+	}
+	if graduated.Size() != 1 {
+		t.Fatalf("graduated index")
+	}
+	checkSolvency(t, users...)
+
+	// Creator fees are separate from the pool and claimable only by the creator.
+	fees := rec.creatorFees
+	if fees == 0 {
+		t.Fatalf("no creator fees")
+	}
+	mustPanic(t, "only the creator", func() { ClaimCreatorFees(cur(user("g1whale")), "GRAD") })
+	before := ugnotOf("g1alice")
+	if n := ClaimCreatorFees(cur(user("g1alice")), "GRAD"); uint64(n) != fees {
+		t.Fatalf("claimed %d want %d", n, fees)
+	}
+	if ugnotOf("g1alice")-before != int64(fees) || rec.creatorFees != 0 {
+		t.Fatalf("claim accounting")
+	}
+	mustPanic(t, "no fees to claim", func() { ClaimCreatorFees(cur(user("g1alice")), "GRAD") })
+	checkSolvency(t, users...)
+
+	// Trade in the pool. The pool fee stays in the pool, so k only grows.
+	kh, kl := rec.pool.K()
+	fund("g1trader", 50_000_000)
+	users = append(users, "g1trader")
+	q := QuoteBuy("GRAD", 1_000_000)
+	if q <= 0 {
+		t.Fatalf("pool quote")
+	}
+	bought := buy("g1trader", "GRAD", 1_000_000, q)
+	if bought != q {
+		t.Fatalf("pool buy %d quote %d", bought, q)
+	}
+	checkSolvency(t, users...)
+	sq := QuoteSell("GRAD", bought)
+	paid := sell("g1trader", "GRAD", bought, sq)
+	if paid != sq || paid >= 1_000_000 {
+		t.Fatalf("pool round trip paid %d", paid)
+	}
+	nh, nl := rec.pool.K()
+	if nh < kh || (nh == kh && nl < kl) {
+		t.Fatalf("pool k decreased")
+	}
+	checkSolvency(t, users...)
+
+	// Pool buy slippage, minimum size and dust.
+	attach("g1trader", 1_000_000)
+	mustPanic(t, "slippage", func() { Buy(cur(user("g1trader")), "GRAD", QuoteBuy("GRAD", 1_000_000)+1) })
+	banker.Credit(realmAddr, "ugnot", -1_000_000)
+	banker.Credit("g1trader", "ugnot", 1_000_000)
+	attach("g1trader", 9_999)
+	mustPanic(t, "at least 0.01 GNOT", func() { Buy(cur(user("g1trader")), "GRAD", 0) })
+	banker.Credit(realmAddr, "ugnot", -9_999)
+	banker.Credit("g1trader", "ugnot", 9_999)
+
+	// No curve fees after graduation.
+	if rec.creatorFees != 0 {
+		t.Fatalf("pool trades must not pay the creator")
+	}
+	checkSolvency(t, users...)
+}
+
+func TestProtocolFees(t *testing.T) {
+	reset()
+	fund("g1alice", 10_000_000)
+	create(t, "g1alice", "TREAS", 1_000_000)
+	create(t, "g1alice", "TREAS2", 1_000_000)
+	mustPanic(t, "only the treasury", func() { ClaimProtocolFees(cur(user("g1alice"))) })
+	n := ClaimProtocolFees(cur(user("g1treasury")))
+	if n != 2_000_000 || ugnotOf("g1treasury") != 2_000_000 || protocolFees != 0 {
+		t.Fatalf("claimed %d", n)
+	}
+	mustPanic(t, "no fees to claim", func() { ClaimProtocolFees(cur(user("g1treasury"))) })
+	checkSolvency(t, "g1alice")
+}
+
+func TestTokenTransfers(t *testing.T) {
+	reset()
+	fund("g1alice", 10_000_000)
+	fund("g1bob", 10_000_000)
+	create(t, "g1alice", "XFER", 1_000_000)
+	got := buy("g1bob", "XFER", 150_000, 0)
+
+	Transfer(cur(user("g1bob")), "XFER", "g1carol", got/2)
+	if tokBal("XFER", "g1carol") != got/2 || tokBal("XFER", "g1bob") != got-got/2 {
+		t.Fatalf("transfer")
+	}
+	mustPanic(t, "launchpad itself", func() { Transfer(cur(user("g1bob")), "XFER", realmAddr, 1) })
+	mustPanic(t, "insufficient balance", func() { Transfer(cur(user("g1bob")), "XFER", "g1carol", got) })
+	mustPanic(t, "invalid address", func() { Transfer(cur(user("g1bob")), "XFER", "nope", 1) })
+
+	Approve(cur(user("g1bob")), "XFER", "g1dave", 100)
+	if Allowance("XFER", "g1bob", "g1dave") != 100 {
+		t.Fatalf("allowance")
+	}
+	TransferFrom(cur(user("g1dave")), "XFER", "g1bob", "g1erin", 60)
+	if tokBal("XFER", "g1erin") != 60 || Allowance("XFER", "g1bob", "g1dave") != 40 {
+		t.Fatalf("transferFrom")
+	}
+	mustPanic(t, "insufficient allowance", func() { TransferFrom(cur(user("g1dave")), "XFER", "g1bob", "g1erin", 41) })
+	mustPanic(t, "launchpad itself", func() { TransferFrom(cur(user("g1dave")), "XFER", "g1bob", realmAddr, 1) })
+
+	// Tokens moved between users can still be sold by their new holder.
+	sell("g1carol", "XFER", got/2, 0)
+	checkSolvency(t, "g1alice", "g1bob", "g1carol", "g1dave", "g1erin")
+}
+
+func TestRender(t *testing.T) {
+	reset()
+	fund("g1alice", 10_000_000)
+	attach("g1alice", 1_000_000)
+	CreateToken(cur(user("g1alice")), "Evil Token", "EVIL", "[click](http://evil.example) *bold* `code` | pipe # head ! img")
+
+	home := Render("")
+	if !strings.Contains(home, "Gnomepad") || !strings.Contains(home, "[EVIL]") {
+		t.Fatalf("home:\n%s", home)
+	}
+	page := Render("token/EVIL")
+	if !strings.Contains(page, "Evil Token (EVIL)") {
+		t.Fatalf("token page:\n%s", page)
+	}
+	if strings.Contains(page, "[click](http") || strings.Contains(page, "`code`") || strings.Contains(page, "*bold*") {
+		t.Fatalf("description was not escaped:\n%s", page)
+	}
+	if !strings.Contains(page, `\[click\]\(http://evil.example\)`) {
+		t.Fatalf("expected an escaped link:\n%s", page)
+	}
+	for _, p := range []string{"new", "graduated", "new/2", "graduated/9"} {
+		if out := Render(p); !strings.HasPrefix(out, "# ") {
+			t.Fatalf("%s: %q", p, out)
+		}
+	}
+	for _, p := range []string{"token/NOPE", "token", "token/EVIL/extra", "zzz", "/token/%3Cscript%3E"} {
+		if out := Render(p); !strings.Contains(out, "Not found") {
+			t.Fatalf("%s should be not found: %q", p, out)
+		}
+	}
+	if !strings.Contains(Render("new"), "EVIL") {
+		t.Fatalf("new list")
+	}
+}
+
+func TestFormatting(t *testing.T) {
+	cases := map[uint64]string{0: "0", 1: "0.000001", 1_000_000: "1", 30_007_327: "30.007327", 1_500_000: "1.5"}
+	for in, want := range cases {
+		if got := fmtGnot(in); got != want {
+			t.Fatalf("fmtGnot(%d)=%q want %q", in, got, want)
+		}
+	}
+	tcases := map[uint64]string{0: "0", 1_000_000: "1", 800_000_000_000_000: "800,000,000", 1_500_000: "1.5", 123: "0.000123", 1_234_567_000_000: "1,234,567"}
+	for in, want := range tcases {
+		if got := fmtTokens(in); got != want {
+			t.Fatalf("fmtTokens(%d)=%q want %q", in, got, want)
+		}
+	}
+	bcases := map[uint64]string{0: "0%", 100: "1%", 30: "0.3%", 5: "0.05%", 10_000: "100%", 1_234: "12.34%"}
+	for in, want := range bcases {
+		if got := bpsText(in); got != want {
+			t.Fatalf("bpsText(%d)=%q want %q", in, got, want)
+		}
+	}
+}
+
+// TestRandomizedConservation runs random buys and sells across several tokens
+// and checks, after every step, that the realm is solvent to the ugnot and
+// that every token unit is accounted for. Calls that are meant to fail panic
+// before they change anything, and those are skipped.
+func TestRandomizedConservation(t *testing.T) {
+	totalGrads, poolTrades := 0, 0
+	for seed := uint64(1); seed <= 12; seed++ {
+		reset()
+		g := seed * 2654435761
+		next := func() uint64 {
+			g = g*6364136223846793005 + 1442695040888963407
+			return g >> 11
+		}
+		symbols := []string{"RAA", "RBB", "RCC"}
+		var users []string
+		for i := 0; i < 40; i++ {
+			a := fmt.Sprintf("g1r%d", i)
+			users = append(users, a)
+			fund(a, 500_000_000)
+		}
+		for _, s := range symbols {
+			create(t, users[0], s, 1_000_000)
+		}
+		attempt := func(f func()) (ok bool) {
+			defer func() {
+				if recover() != nil {
+					ok = false
+				}
+			}()
+			f()
+			return true
+		}
+		for step := 0; step < 600; step++ {
+			sym := symbols[next()%3]
+			who := users[next()%uint64(len(users))]
+			rec := mustToken(sym)
+			held := tokBal(sym, who)
+			if held == 0 || next()%100 < 60 {
+				gross := int64(10_000 + next()%3_000_000)
+				if rec.phase == phaseCurve && next()%6 == 0 {
+					gross = int64(5_000_000 + next()%80_000_000)
+				}
+				if ugnotOf(who) < gross {
+					continue
+				}
+				// Skip calls the early limit would refuse, they panic before any change.
+				if rec.phase == phaseCurve && rec.early != nil {
+					pl, ok := planCurveBuy(rec, uint64(gross))
+					if !ok {
+						continue
+					}
+					var prev uint64
+					if v := rec.early.Get(who); v != nil {
+						prev = v.(uint64)
+					}
+					if prev+pl.tokens > earlyLimit(rec) {
+						continue
+					}
+				}
+				snapshot := realmBal()
+				if !attemptBuy(who, sym, gross, attempt) {
+					realmBalRestore(who, snapshot, gross)
+				}
+			} else {
+				amt := held
+				if next()%2 == 0 {
+					amt = 1 + int64(next()%uint64(held))
+				}
+				// Dust sells are refused before any change.
+				if QuoteSell(sym, amt) == 0 {
+					continue
+				}
+				sell(who, sym, amt, 0)
+			}
+			checkSolvency(t, users...)
+		}
+		totalGrads += graduated.Size()
+		graduated.Iterate("", "", func(_ string, v any) bool {
+			poolTrades += len(v.(*tokenRec).recent)
+			return false
+		})
+	}
+	// The walk must reach the pool phase or it proves little.
+	if totalGrads == 0 {
+		t.Fatalf("no token graduated in any seed")
+	}
+	t.Logf("graduated tokens across seeds: %d, recent trades on them: %d", totalGrads, poolTrades)
+}
+
+func attemptBuy(who, sym string, gross int64, attempt func(func()) bool) bool {
+	return attempt(func() { buy(who, sym, gross, 0) })
+}
+
+func realmBalRestore(who string, snapshot, gross int64) {
+	// A refused buy never reached the ledger, undo the attach.
+	if realmBal() != snapshot {
+		banker.Credit(realmAddr, "ugnot", -gross)
+		banker.Credit(types.Address(who), "ugnot", gross)
+	}
+}

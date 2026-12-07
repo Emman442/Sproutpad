@@ -4,6 +4,7 @@ import {
   getTreasuryAddress,
   isAdenaInstalled,
   refreshAdenaAccount,
+  waitForAdena,
   type WalletAccount,
 } from '../lib/gno';
 
@@ -47,12 +48,14 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    setInstalled(isAdenaInstalled());
-    const timer = window.setTimeout(() => {
-      setInstalled(isAdenaInstalled());
-    }, 300);
+    let active = true;
+    waitForAdena(1500).then((found) => {
+      if (active) setInstalled(found);
+    });
     refreshTreasury();
-    return () => window.clearTimeout(timer);
+    return () => {
+      active = false;
+    };
   }, [refreshTreasury]);
 
   const connect = useCallback(async () => {
@@ -60,6 +63,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     setConnecting(true);
     try {
       const acct = await connectAdena();
+      setInstalled(true);
       setAccount(acct);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to connect Adena');

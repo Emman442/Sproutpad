@@ -78,6 +78,11 @@ interface AdenaContractData {
 }
 
 interface AdenaProvider {
+  AddNetwork: (params: {
+    chainId: string;
+    chainName: string;
+    rpcUrl: string;
+  }) => Promise<AdenaResponse>;
   AddEstablish: (name: string) => Promise<AdenaResponse>;
   GetAccount: () => Promise<AdenaResponse<AdenaAccountData>>;
   SwitchNetwork?: (chainId: string) => Promise<AdenaResponse>;
@@ -112,12 +117,23 @@ export function isAdenaInstalled(): boolean {
   return typeof window !== 'undefined' && Boolean(window.adena);
 }
 
+export async function waitForAdena(timeoutMs = 1500): Promise<boolean> {
+  if (isAdenaInstalled()) return true;
+  if (typeof window === 'undefined') return false;
+
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    await new Promise((resolve) => window.setTimeout(resolve, 100));
+    if (isAdenaInstalled()) return true;
+  }
+  return false;
+}
+
 function parseCoinsUgnot(coins: string | undefined): bigint {
   if (!coins) return 0n;
   const unwrapped = coins.trim().replace(/^"|"$/g, '');
   if (!unwrapped) return 0n;
-  const parts = unwrapped.split(',');
-  for (const part of parts) {
+  for (const part of unwrapped.split(',')) {
     const trimmed = part.trim();
     if (trimmed.endsWith(DENOM)) {
       const numeric = trimmed.slice(0, -DENOM.length);
@@ -129,34 +145,13 @@ function parseCoinsUgnot(coins: string | undefined): bigint {
   return 0n;
 }
 
-export async function connectAdena(): Promise<WalletAccount> {
-  if (!window.adena) {
-    throw new Error('Adena wallet extension is not installed.');
-  }
-
-  const establish = await window.adena.AddEstablish('Sproutpad');
-  if (establish.status === 'failure' && establish.code !== 4001) {
-    if (!establish.message?.toLowerCase().includes('already')) {
-      throw new Error(establish.message || 'Connection rejected in Adena.');
-    }
-  }
-
-  const accountRes = await window.adena.GetAccount();
-  if (accountRes.status === 'failure' || !accountRes.data?.address) {
-    throw new Error(accountRes.message || 'Could not read account from Adena.');
-  }
-
-  if (accountRes.data.chainId && accountRes.data.chainId !== CHAIN_ID && window.adena.SwitchNetwork) {
-    try {
-      await window.adena.SwitchNetwork(CHAIN_ID);
-    } catch {
-      // Allow account read even if network switch is declined; tx will validate chain
-    }
-  }
-
-  let ugnotBalance = parseCoinsUgnot(accountRes.data.coins);
+async function resolveAccountWithBalance(
+  adena: AdenaProvider,
+  fallbackAccount: AdenaAccountData
+): Promise<WalletAccount> {
+  let ugnotBalance = parseCoinsUgnot(fallbackAccount.coins);
   try {
-    const queried = await fetchAccountBalanceUgnot(accountRes.data.address);
+    const queried = await fetchAccountBalanceUgnot(fallbackAccount.address);
     if (queried !== null) {
       ugnotBalance = queried;
     }
@@ -164,33 +159,75 @@ export async function connectAdena(): Promise<WalletAccount> {
     // Keep balance reported by Adena if bank query fails
   }
 
+  // Re-check GetAccount in case SwitchNetwork updated active chainId
+  let chainId = fallbackAccount.chainId || CHAIN_ID;
+  try {
+    const latest = await adena.GetAccount();
+    if (latest.status !== 'failure' && latest.data?.chainId) {
+      chainId = latest.data.chainId;
+    }
+  } catch {
+    // Keep initial chainId
+  }
+
   return {
-    address: accountRes.data.address,
+    address: fallbackAccount.address,
     ugnotBalance,
-    chainId: accountRes.data.chainId || CHAIN_ID,
+    chainId,
   };
 }
 
+export async function connectAdena(): Promise<WalletAccount> {
+  const ready = await waitForAdena(1500);
+  const adena = window.adena;
+  if (!ready || !adena) {
+    throw new Error('Adena extension not found. Install Adena and refresh.');
+  }
+
+  try {
+    await adena.AddNetwork({
+      chainId: CHAIN_ID,
+      chainName: 'Onyx Testnet',
+      rpcUrl: RPC_URL,
+    });
+  } catch {
+    // Already added
+  }
+
+  try {
+    if (adena.SwitchNetwork) {
+      await adena.SwitchNetwork(CHAIN_ID);
+    }
+  } catch {
+    // Older Adena versions may require manual network switch
+  }
+
+  const establish = await adena.AddEstablish('Sproutpad');
+  if (establish && establish.status === 'failure') {
+    const msg = String(establish.message || '');
+    if (!/already connected/i.test(msg) && establish.code !== 4001) {
+      throw new Error(msg || 'Connection rejected');
+    }
+  }
+
+  const accountRes = await adena.GetAccount();
+  if (accountRes.status === 'failure' || !accountRes.data?.address) {
+    throw new Error(accountRes.message || 'Could not read Adena account');
+  }
+
+  return resolveAccountWithBalance(adena, accountRes.data);
+}
+
 export async function refreshAdenaAccount(): Promise<WalletAccount | null> {
-  if (!window.adena) return null;
-  const accountRes = await window.adena.GetAccount();
+  const adena = window.adena;
+  if (!adena) return null;
+
+  const accountRes = await adena.GetAccount();
   if (accountRes.status === 'failure' || !accountRes.data?.address) {
     return null;
   }
-  let ugnotBalance = parseCoinsUgnot(accountRes.data.coins);
-  try {
-    const queried = await fetchAccountBalanceUgnot(accountRes.data.address);
-    if (queried !== null) {
-      ugnotBalance = queried;
-    }
-  } catch {
-    // Keep Adena coin balance
-  }
-  return {
-    address: accountRes.data.address,
-    ugnotBalance,
-    chainId: accountRes.data.chainId || CHAIN_ID,
-  };
+
+  return resolveAccountWithBalance(adena, accountRes.data);
 }
 
 // ---------------------------------------------------------------------------
@@ -225,7 +262,6 @@ function quoteGnoArg(arg: string | number | bigint): string {
 
 function extractQevalValue(raw: string): string {
   const trimmed = raw.trim();
-  // Gno vm/qeval wraps return values like: ("..." string), ("g1..." .uverse.address), or (12345 int64)
   if (trimmed.startsWith('(') && trimmed.endsWith(')')) {
     const inner = trimmed.slice(1, -1).trim();
     if (inner.startsWith('"')) {
@@ -342,7 +378,7 @@ async function executeAdenaContract(
       },
     ],
     gasFee: 1_000_000,
-    gasWanted: 5_000_000,
+    gasWanted: 25_000_000,
   });
 
   if (res.status === 'failure' || (res.code !== 0 && res.code !== 200)) {

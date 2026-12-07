@@ -747,7 +747,8 @@ export function TokenPage({ symbol }: TokenPageProps) {
                 </div>
                 <div className="kv-row">
                   <dt className="kv-term">Registry key</dt>
-                  <dd className="kv-val mono">{token.registryKey || token.symbol}</dd>
+                  {/* <dd className="kv-val mono">{token.registryKey || token.symbol}</dd> */}
+                  <AddressDisplay address={token.registryKey || token.symbol} showCopy />
                 </div>
                 <div className="kv-row">
                   <dt className="kv-term">Launched</dt>

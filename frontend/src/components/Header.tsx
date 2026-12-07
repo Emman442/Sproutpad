@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useWallet } from '../context/WalletContext';
 import { formatUgnot, shortenAddress } from '../lib/format';
-import { ADENA_INSTALL_URL } from '../lib/gno';
 
 export function Header() {
   const { pathname } = useLocation();
@@ -27,19 +26,6 @@ export function Header() {
   const isTreasuryActive = pathname === '/treasury';
 
   const renderWalletAction = (fullWidth = false) => {
-    if (!installed) {
-      return (
-        <a
-          href={ADENA_INSTALL_URL}
-          target="_blank"
-          rel="noreferrer"
-          className={`btn btn-secondary btn-sm ${fullWidth ? 'btn-full' : ''}`}
-        >
-          Install Adena
-        </a>
-      );
-    }
-
     if (account) {
       return (
         <div className="wallet-chip">
@@ -65,9 +51,9 @@ export function Header() {
         className={`btn btn-secondary btn-sm ${fullWidth ? 'btn-full' : ''}`}
         onClick={connect}
         disabled={connecting}
-        title={error || undefined}
+        title={error || (!installed ? 'Connect Adena wallet' : undefined)}
       >
-        {connecting ? 'Connecting...' : 'Connect wallet'}
+        {connecting ? 'Connecting...' : 'Connect Wallet'}
       </button>
     );
   };
@@ -139,6 +125,7 @@ export function Header() {
               <Link
                 to="/"
                 className={`mobile-menu-link ${pathname === '/' ? 'is-active' : ''}`}
+                onClick={() => setMenuOpen(false)}
               >
                 <span>Home</span>
                 <span aria-hidden="true">✧</span>
@@ -148,6 +135,7 @@ export function Header() {
               <Link
                 to="/tokens"
                 className={`mobile-menu-link ${isTokensActive ? 'is-active' : ''}`}
+                onClick={() => setMenuOpen(false)}
               >
                 <span>Tokens</span>
                 <span aria-hidden="true">✧</span>
@@ -157,6 +145,7 @@ export function Header() {
               <Link
                 to="/launch"
                 className={`mobile-menu-link ${isLaunchActive ? 'is-active' : ''}`}
+                onClick={() => setMenuOpen(false)}
               >
                 <span>Launch</span>
                 <span aria-hidden="true">✷</span>
@@ -167,6 +156,7 @@ export function Header() {
                 <Link
                   to="/treasury"
                   className={`mobile-menu-link ${isTreasuryActive ? 'is-active' : ''}`}
+                  onClick={() => setMenuOpen(false)}
                 >
                   <span>Treasury</span>
                   <span aria-hidden="true">✧</span>

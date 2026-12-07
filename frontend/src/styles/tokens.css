@@ -1,0 +1,62 @@
+:root {
+  /* Palette — derived from #101c19 dark pine green */
+  --bg-canvas: #101c19;
+  --bg-surface: #152420;
+  --bg-surface-hover: #1b2e29;
+  --bg-surface-raised: #203630;
+
+  --border-hairline: #263f38;
+  --border-strong: #395b52;
+
+  --text-primary: #f2ede2;
+  --text-secondary: #9bb3a8;
+  --text-muted: #7a9489;
+
+  /* Single accent — warm brass used sparingly */
+  --accent: #d8b765;
+  --accent-hover: #e3c478;
+  --accent-active: #c8a652;
+  --accent-ink: #101c19;
+
+  /* Semantic sell / error — muted editorial terracotta */
+  --sell: #cf7a74;
+  --sell-surface: #231717;
+  --sell-border: #4d2f2d;
+
+  /* Typography */
+  --font-display: 'Playfair Display', Georgia, 'Times New Roman', serif;
+  --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Type scale */
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.875rem;
+  --text-hero: clamp(2.25rem, 4.5vw, 3.5rem);
+
+  /* Spacing scale */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4.5rem;
+
+  /* Radii — strictly 2px to 4px max */
+  --radius-sm: 2px;
+  --radius-md: 4px;
+
+  /* Shadows — flat design; barely visible shadow reserved for modal/menu overlay */
+  --shadow-overlay: 0 8px 24px rgba(5, 10, 9, 0.35);
+
+  /* Transitions — 120ms to 160ms, opacity and colour only */
+  --transition-fast: 140ms ease;
+
+  /* Layout */
+  --container-max: 1120px;
+}

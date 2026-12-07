@@ -1,0 +1,6 @@
+{
+  "name": "Sproutpad",
+  "description": "A bonding-curve token launchpad for the Gno.land Onyx testnet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

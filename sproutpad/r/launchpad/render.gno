@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"gno.land/p/emman442/curve"
+	"gno.land/p/g1fkcy9pckkc4txlc85qe0w3zwzsmu0p4h8rtlf8/curve"
 	"gno.land/p/nt/avl/v0"
 )
 
@@ -53,7 +53,7 @@ func pageArg(parts []string) int {
 
 func renderHome() string {
 	var b strings.Builder
-	b.WriteString("# Gnomepad\n\n")
+	b.WriteString("# Sproutpad\n\n")
 	b.WriteString("Launch a token on a bonding curve. When the curve sells out it graduates into a pool whose liquidity is locked for good. No admin can mint, pause or withdraw.\n\n")
 	b.WriteString("- Launches: " + strconv.Itoa(byID.Size()) + " ([all](" + basePath + ":new))\n")
 	b.WriteString("- Graduated: " + strconv.Itoa(graduated.Size()) + " ([see](" + basePath + ":graduated))\n\n")

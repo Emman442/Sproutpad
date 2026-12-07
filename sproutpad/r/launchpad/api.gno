@@ -1,7 +1,7 @@
 package launchpad
 
 import (
-	"gno.land/p/emman442/curve"
+	"gno.land/p/g1fkcy9pckkc4txlc85qe0w3zwzsmu0p4h8rtlf8/curve"
 	"gno.land/p/nt/avl/v0"
 	"gno.land/p/nt/grc20/v0"
 	"gno.land/r/nt/grc20reg/v0"

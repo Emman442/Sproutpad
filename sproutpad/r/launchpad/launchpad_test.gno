@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"gno.land/p/emman442/curve"
+	"gno.land/p/g1fkcy9pckkc4txlc85qe0w3zwzsmu0p4h8rtlf8/curve"
 	"gno.land/p/nt/avl/v0"
 	"gno.land/p/nt/testutils/v0"
 	"gno.land/p/nt/uassert/v0"
@@ -24,7 +24,7 @@ import (
 // its caller with testing.SetRealm(testing.NewUserRealm(...)) right before the
 // call. IssueCoins and SetOriginSend are not frame based, so send is a helper.
 
-func self() address { return chain.PackageAddress("gno.land/r/emman442/launchpad") }
+func self() address { return chain.PackageAddress("gno.land/r/g1fkcy9pckkc4txlc85qe0w3zwzsmu0p4h8rtlf8/launchpad") }
 
 var baseline int64
 
@@ -162,7 +162,7 @@ func TestValidation(cur realm, t *testing.T) {
 	uassert.AbortsContains(t, cur, "only ugnot", func() { CreateToken(cross(cur), "Ok", "VALIDA", "") })
 
 	// A realm caller is refused even with coins attached.
-	testing.SetRealm(testing.NewCodeRealm("gno.land/r/emman442/other"))
+	testing.SetRealm(testing.NewCodeRealm("gno.land/r/g1fkcy9pckkc4txlc85qe0w3zwzsmu0p4h8rtlf8/other"))
 	send(1_000_000)
 	uassert.AbortsContains(t, cur, "direct user call", func() { CreateToken(cross(cur), "Ok", "VALIDA", "") })
 	abandon(1_000_000)
@@ -244,5 +244,5 @@ func TestRenderEscapes(cur realm, t *testing.T) {
 	uassert.Equal(t, false, strings.Contains(page, "[click](http"))
 	uassert.Equal(t, true, strings.Contains(page, `\[click\]\(http://evil.example\)`))
 	uassert.Equal(t, true, strings.Contains(Render("token/NOPE"), "Not found"))
-	uassert.Equal(t, true, strings.Contains(Render(""), "Gnomepad"))
+	uassert.Equal(t, true, strings.Contains(Render(""), "Sproutpad"))
 }

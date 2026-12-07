@@ -1,4 +1,4 @@
-# Gnomepad
+# Sproutpad
 
 A token launchpad for Gno.land, built for the Gnome Tavern Hackathon and
 deployed on the Onyx testnet (`onyx-1`).

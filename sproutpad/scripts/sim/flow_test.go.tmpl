@@ -544,7 +544,7 @@ func TestRender(t *testing.T) {
 	CreateToken(cur(user("g1alice")), "Evil Token", "EVIL", "[click](http://evil.example) *bold* `code` | pipe # head ! img")
 
 	home := Render("")
-	if !strings.Contains(home, "Gnomepad") || !strings.Contains(home, "[EVIL]") {
+	if !strings.Contains(home, "Sproutpad") || !strings.Contains(home, "[EVIL]") {
 		t.Fatalf("home:\n%s", home)
 	}
 	page := Render("token/EVIL")

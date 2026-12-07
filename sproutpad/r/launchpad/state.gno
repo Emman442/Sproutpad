@@ -26,14 +26,14 @@ import (
 
 	"chain/runtime/unsafe"
 
-	"gno.land/p/emman442/curve"
+	"gno.land/p/g1fkcy9pckkc4txlc85qe0w3zwzsmu0p4h8rtlf8/curve"
 	"gno.land/p/nt/avl/v0"
 	"gno.land/p/nt/grc20/v0"
 	"gno.land/p/nt/seqid/v0"
 )
 
 // basePath is this realm's path, used for links in Render.
-const basePath = "/r/emman442/launchpad"
+const basePath = "/r/g1fkcy9pckkc4txlc85qe0w3zwzsmu0p4h8rtlf8/launchpad"
 
 const (
 	denom    = "ugnot"

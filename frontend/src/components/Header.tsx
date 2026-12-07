@@ -62,9 +62,9 @@ export function Header() {
     <header className="site-header">
       <div className="container header-inner">
         <Link to="/" className="brand-link">
-          <span className="brand-glyph" aria-hidden="true">
-            ✷
-          </span>
+          {/* <span className="brand-glyph" aria-hidden="true"> */}
+            <img src="/sprout.png" alt="" width={24} height={24} />
+          {/* </span> */}
           <span>Sproutpad</span>
         </Link>
 
